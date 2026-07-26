@@ -1,0 +1,91 @@
+name: Reusable .NET CI
+
+on:
+  workflow_call:
+    inputs:
+      dotnet_versions:
+        description: One or more .NET SDK versions, one per line
+        required: false
+        type: string
+        default: "8.0.x"
+      solution_or_project:
+        description: Path to the solution, solution filter, or main project
+        required: true
+        type: string
+      test_project:
+        description: Optional path to the test project; leave empty when there are no tests yet
+        required: false
+        type: string
+        default: ""
+      configuration:
+        description: Build configuration
+        required: false
+        type: string
+        default: Release
+      working_directory:
+        description: Directory from which dotnet commands run
+        required: false
+        type: string
+        default: "."
+      artifact_retention_days:
+        description: Number of days to keep test results
+        required: false
+        type: number
+        default: 14
+
+permissions:
+  contents: read
+
+jobs:
+  build_and_test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+
+    steps:
+      - name: Check out application source
+        uses: actions/checkout@v6
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ inputs.dotnet_versions }}
+
+      - name: Show .NET information
+        run: dotnet --info
+
+      - name: Restore application
+        run: dotnet restore "${{ inputs.solution_or_project }}"
+
+      - name: Restore tests
+        if: ${{ inputs.test_project != '' }}
+        run: dotnet restore "${{ inputs.test_project }}"
+
+      - name: Build application
+        run: >-
+          dotnet build "${{ inputs.solution_or_project }}"
+          --configuration "${{ inputs.configuration }}"
+          --no-restore
+
+      - name: Run tests
+        if: ${{ inputs.test_project != '' }}
+        run: >-
+          dotnet test "${{ inputs.test_project }}"
+          --configuration "${{ inputs.configuration }}"
+          --no-restore
+          --logger "trx;LogFileName=tests.trx"
+          --results-directory "${{ github.workspace }}/TestResults"
+
+      - name: Upload test results
+        if: ${{ always() && inputs.test_project != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ github.run_id }}
+          path: TestResults
+          if-no-files-found: ignore
+          retention-days: ${{ inputs.artifact_retention_days }}
+

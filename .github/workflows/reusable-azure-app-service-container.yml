@@ -1,0 +1,160 @@
+name: Reusable Azure App Service container deployment
+
+on:
+  workflow_call:
+    inputs:
+      environment_name:
+        description: GitHub Environment name
+        required: false
+        type: string
+        default: production
+      environment_url:
+        description: Public application URL shown on the GitHub deployment
+        required: true
+        type: string
+      resource_group:
+        description: Azure resource group containing the App Service
+        required: true
+        type: string
+      acr_name:
+        description: Azure Container Registry resource name, without azurecr.io
+        required: true
+        type: string
+      acr_login_server:
+        description: Full registry host, for example myregistry.azurecr.io
+        required: true
+        type: string
+      image_name:
+        description: Repository name inside ACR, for example sample-api
+        required: true
+        type: string
+      dockerfile:
+        description: Dockerfile path relative to the repository root
+        required: true
+        type: string
+      build_context:
+        description: Docker build context relative to the repository root
+        required: false
+        type: string
+        default: "."
+      app_service_name:
+        description: Azure App Service resource name
+        required: true
+        type: string
+      container_name:
+        description: Existing App Service sitecontainer name
+        required: true
+        type: string
+      target_port:
+        description: Port exposed by the application container
+        required: false
+        type: number
+        default: 8080
+      health_url:
+        description: URL polled after deployment; usually https://host/health
+        required: true
+        type: string
+      health_attempts:
+        description: Maximum health-check attempts
+        required: false
+        type: number
+        default: 30
+      health_delay_seconds:
+        description: Seconds between health-check attempts
+        required: false
+        type: number
+        default: 10
+    secrets:
+      AZURE_CLIENT_ID:
+        description: Client ID of the Azure OIDC identity
+        required: true
+      AZURE_TENANT_ID:
+        description: Microsoft Entra tenant ID
+        required: true
+      AZURE_SUBSCRIPTION_ID:
+        description: Azure subscription ID
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: Build and deploy ${{ inputs.image_name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: ${{ inputs.environment_name }}
+      url: ${{ inputs.environment_url }}
+    env:
+      AZURE_CORE_OUTPUT: none
+      RESOURCE_GROUP: ${{ inputs.resource_group }}
+      ACR_NAME: ${{ inputs.acr_name }}
+      IMAGE_REF: ${{ format('{0}/{1}:{2}', inputs.acr_login_server, inputs.image_name, github.sha) }}
+      APP_SERVICE_NAME: ${{ inputs.app_service_name }}
+      CONTAINER_NAME: ${{ inputs.container_name }}
+      TARGET_PORT: ${{ inputs.target_port }}
+      HEALTH_URL: ${{ inputs.health_url }}
+      HEALTH_ATTEMPTS: ${{ inputs.health_attempts }}
+      HEALTH_DELAY_SECONDS: ${{ inputs.health_delay_seconds }}
+
+    steps:
+      - name: Check out application source
+        uses: actions/checkout@v6
+
+      - name: Sign in to Azure with OpenID Connect
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign in to Azure Container Registry
+        run: az acr login --name "$ACR_NAME"
+
+      - name: Build immutable Docker image
+        run: >-
+          docker build
+          --file "${{ inputs.dockerfile }}"
+          --tag "$IMAGE_REF"
+          "${{ inputs.build_context }}"
+
+      - name: Push Docker image
+        run: docker push "$IMAGE_REF"
+
+      - name: Deploy image to App Service
+        run: |
+          az webapp sitecontainers update \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "$APP_SERVICE_NAME" \
+            --container-name "$CONTAINER_NAME" \
+            --image "$IMAGE_REF" \
+            --target-port "$TARGET_PORT" \
+            --is-main true
+
+          az webapp restart \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "$APP_SERVICE_NAME"
+
+      - name: Wait for application health
+        shell: bash
+        run: |
+          for ((attempt = 1; attempt <= HEALTH_ATTEMPTS; attempt++)); do
+            if curl \
+              --fail \
+              --silent \
+              --show-error \
+              --output /dev/null \
+              "$HEALTH_URL"; then
+              echo "Application is healthy: $HEALTH_URL"
+              exit 0
+            fi
+
+            echo "Not healthy yet ($attempt/$HEALTH_ATTEMPTS). Waiting ${HEALTH_DELAY_SECONDS}s..."
+            sleep "$HEALTH_DELAY_SECONDS"
+          done
+
+          echo "::error::Application did not become healthy: $HEALTH_URL"
+          exit 1
+
