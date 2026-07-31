@@ -7,7 +7,7 @@ on:
         description: One or more .NET SDK versions, one per line
         required: false
         type: string
-        default: "8.0.x"
+        default: "10.0.x"
       solution_or_project:
         description: Path to the solution, solution filter, or main project
         required: true
