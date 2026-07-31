@@ -101,7 +101,7 @@ jobs:
 
     steps:
       - name: Check out application source
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Sign in to Azure with OpenID Connect
         uses: azure/login@v2
